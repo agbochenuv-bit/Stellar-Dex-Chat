@@ -817,6 +817,12 @@ export default function LandingPage() {
                   Convert XLM
                 </a>
                 <a
+                  href="/offers"
+                  className="block text-gray-400 hover:text-white transition-colors"
+                >
+                  Create SDEX offer
+                </a>
+                <a
                   href="#"
                   className="block text-gray-400 hover:text-white transition-colors"
                 >
