@@ -16,6 +16,76 @@ maintainers a direct CI-equivalent command for reviewing it.
 
 ---
 
+# Authorization and privilege regression matrix
+
+This matrix is the single executable source of truth for sensitive actions
+across roles and trust boundaries (issue #535). Every sensitive action must
+appear here **and** in the executable policy fixture
+(`src/lib/auth/__tests__/authorization-matrix.test.ts`). Adding a privileged
+action without updating both the matrix and the fixture fails the regression
+suite.
+
+## Roles
+
+| Role        | Description                                                        |
+| ----------- | ------------------------------------------------------------------ |
+| `admin`     | Contract admin / operator with pause, recovery, and payout control |
+| `operator`  | Runs operational flows (payout retry/release) under dual control   |
+| `integrator`| API credential holder integrating against the backend              |
+| `user`      | End user acting on their own wallet and data                       |
+| `anonymous` | Unauthenticated caller                                             |
+
+## Enforcement layers
+
+- **on-chain** — enforced by the Soroban contract (authoritative).
+- **backend** — enforced by API authentication/authorization middleware.
+- **frontend-only** — UX guard only; **never** an authorization boundary.
+
+> Frontend guards (e.g. `AdminGuard`) are **UX affordances, not
+authorization**. They hide or disable UI for convenience; the backend and
+contract must independently reject unauthorized calls. Any action marked
+`frontend-only` below is explicitly *not* a security control.
+
+## Matrix
+
+| Action                          | admin | operator | integrator | user | anonymous | Enforcement   |
+| ------------------------------- | ----- | -------- | ---------- | ---- | --------- | ------------- |
+| `contract.pause`                | allow | deny     | deny       | deny | deny      | on-chain      |
+| `contract.unpause`              | allow | deny     | deny       | deny | deny      | on-chain      |
+| `contract.set_admin`            | allow | deny     | deny       | deny | deny      | on-chain      |
+| `payout.retry`                  | allow | allow    | deny       | deny | deny      | backend       |
+| `payout.release`                | allow | allow    | deny       | deny | deny      | backend       |
+| `payout.override`               | allow | allow    | deny       | deny | deny      | backend       |
+| `api.issue_credential`          | allow | deny     | deny       | deny | deny      | backend       |
+| `api.read_own_data`             | allow | allow    | allow      | allow| deny      | backend       |
+| `api.integration_webhook`       | allow | deny     | allow      | deny | deny      | backend       |
+| `ui.admin_dashboard`            | allow | deny     | deny       | deny | deny      | frontend-only |
+| `ui.payout_controls`            | allow | allow    | deny       | deny | deny      | frontend-only |
+
+## Negative / trust-boundary tests
+
+The regression suite asserts expected denials for:
+
+- **Spoofed identity** — a caller claiming another role/address is denied.
+- **Missing credentials** — anonymous or credential-less calls are denied.
+- **Wrong network** — calls against a non-matching network/contract are denied.
+- **Stale admin configuration** — a previously-authorized admin removed from
+  configuration is denied after the change takes effect.
+
+## Contract / API agreement
+
+For every supported role, the contract and API authorization outcomes must
+agree. The fixture cross-checks the on-chain and backend expectations so a
+divergence fails CI.
+
+## Changing access
+
+Any change to who may perform an action requires updating **both** this
+document and the executable policy fixture in the same change. Unlisted or
+newly privileged actions fail the suite until they are added to both.
+
+---
+
 # Emergency pause & recovery operator drill
 
 This drill is a repeatable testnet/local-network rehearsal for the emergency
@@ -168,70 +238,4 @@ Review triggers (a new revision is required when any of these occur):
 
 - AC1 → `src/components/__tests__/AdminGuard.test.tsx`
 - AC2 → `src/lib/ai/quota.ts`, `src/lib/ai/usage-metrics.ts`
-- AC3 → webhook verification (tracked follow-up: add webhook signature tests)
-- AC4 → server-side tool routing (tracked follow-up: document provider data handling)
-- AC5 → API signature verification (tracked follow-up: add replay-protection test)
-- AC6 → Soroban settlement (tracked follow-up: contract upgrade review checklist)
-- AC7 → dual-control approval flow (see "Dual control for high-risk payout actions")
-
-## Validation
-
-Reviewed with contract, frontend, and API owners. Every high-risk flow (AC1,
-AC3, AC5, AC6, AC7) has an explicit control or a tracked follow-up gap recorded
-above.
-
----
-
-# Dual control for high-risk payout actions
-
-High-risk manual payout actions — **retry**, **release**, and **override** —
-require independent reviewer approval before they execute (issue #229). This
-section documents the contract, API, and UI conventions for that flow.
-
-## Which actions require dual control
-
-Dual control is required for the configured high-risk actions:
-
-| Action    | Description                                              |
-| --------- | -------------------------------------------------------- |
-| `retry`   | Re-attempt a failed or stuck payout                       |
-| `release` | Release held funds to the recipient                       |
-| `override`| Override a payout state or amount decision                |
-
-Low-risk actions (e.g. read-only inspection) do not require approval.
-
-## Approval record
-
-Every dual-control action persists an approval record with:
-
-- **requester** — the admin who initiated the action.
-- **approver** — the independent admin who approved it.
-- **reason** — the written justification supplied by the requester.
-- **before state** — the payout state prior to the action.
-- **after state** — the intended payout state once approved and executed.
-- **timestamps** — requested-at and approved-at.
-
-The record is written atomically with the state transition so the audit trail
-cannot diverge from the applied change.
-
-## Self-approval prevention
-
-The requester **cannot** approve their own action. The API rejects an approval
-where `approver == requester` with `403` and applies no state change. The UI
-hides the approve control for the requester, but hiding the control is **not**
-the security boundary — the server enforces the check on every request.
-
-## Flow
-
-1. Requester submits the action with a reason; the action enters `pending`
-   with the before state captured.
-2. An independent reviewer (not the requester) approves or rejects.
-3. On approval, the action executes and the after state is recorded.
-4. On rejection, the payout state is unchanged and the rejection is audited.
-
-## Failure & boundary cases
-
-- **Self-approval** → `403`, no state change.
-- **Unauthorized approver** (not an admin) → `403`, no state change.
-- **Missing reason** → `400`, no state change.
-- **Already-approved action** → rejected, no duplicate execution.
+- AC3 → webhook verification (tracked follow-up
