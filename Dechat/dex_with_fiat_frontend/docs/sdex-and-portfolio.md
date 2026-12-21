@@ -17,4 +17,6 @@ never changes or hides the raw balance.
 Creating an offer requires a separate review step before the wallet is asked
 to sign. Cancelling an offer shows its identifier and asset pair, then refreshes
 the offer on Horizon and verifies the connected wallet again before requesting
-the signature.
+the signature. Only the seller account can cancel that offer; a changed offer
+must be refreshed and confirmed again, and a successful submission immediately
+removes the offer from the local open-offer list.

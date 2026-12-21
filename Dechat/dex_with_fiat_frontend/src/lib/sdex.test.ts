@@ -1,9 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { Account, Networks } from '@stellar/stellar-sdk';
 import {
+  cancelOpenOffer,
   createOfferReview,
   getStellarNetworkConfig,
   listOpenOffers,
   OfferDraft,
+  OpenOffer,
+  StaleOfferError,
   StellarAsset,
 } from './sdex';
 
@@ -129,6 +133,117 @@ describe('SDEX offer review', () => {
 
       expect(emptyResult).toEqual({ status: 'available', offers: [] });
       expect(unavailableResult.status).toBe('unavailable');
+    });
+  });
+
+  describe('SDEX offer cancellation', () => {
+    const address = 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF';
+    const issuer = address;
+    const offer: OpenOffer = {
+      id: '12345',
+      seller: address,
+      amount: '2.0000000',
+      price: '0.5',
+      selling: { type: 'native', code: 'XLM', issuer: null },
+      buying: { type: 'credit_alphanum4', code: 'USD', issuer },
+      status: 'open',
+      network: 'TESTNET',
+    };
+    const currentRecord = {
+      id: Number(offer.id),
+      seller: offer.seller,
+      amount: offer.amount,
+      price: offer.price,
+      selling: { asset_type: 'native' },
+      buying: {
+        asset_type: 'credit_alphanum4',
+        asset_code: 'USD',
+        asset_issuer: issuer,
+      },
+    };
+    const response = (body: unknown, status = 200) =>
+      ({
+        ok: status >= 200 && status < 300,
+        status,
+        json: async () => body,
+      }) as Response;
+    const dependencies = () => ({
+      loadAccount: vi.fn().mockResolvedValue(new Account(address, '1')),
+      submit: vi.fn().mockResolvedValue('tx-hash'),
+    });
+
+    it('refuses to sign when the selected offer changed after it was listed', async () => {
+      const services = dependencies();
+      const signTx = vi.fn().mockResolvedValue('SIGNED_XDR');
+
+      await expect(
+        cancelOpenOffer(
+          offer,
+          address,
+          Networks.TESTNET,
+          signTx,
+          services,
+          vi
+            .fn()
+            .mockResolvedValue(
+              response({ ...currentRecord, amount: '1.5000000' }),
+            ),
+        ),
+      ).rejects.toBeInstanceOf(StaleOfferError);
+
+      expect(signTx).not.toHaveBeenCalled();
+      expect(services.submit).not.toHaveBeenCalled();
+    });
+
+    it('does not authorize cancellation from a different connected account', async () => {
+      const services = dependencies();
+      const signTx = vi.fn();
+
+      await expect(
+        cancelOpenOffer(
+          { ...offer, seller: 'GNOTTHECONNECTEDACCOUNT' },
+          address,
+          Networks.TESTNET,
+          signTx,
+          services,
+        ),
+      ).rejects.toThrow('Only the connected account that owns this offer');
+
+      expect(services.loadAccount).not.toHaveBeenCalled();
+      expect(signTx).not.toHaveBeenCalled();
+    });
+
+    it('reflects an offer already absent from Horizon without signing again', async () => {
+      const services = dependencies();
+      const signTx = vi.fn();
+
+      await expect(
+        cancelOpenOffer(
+          offer,
+          address,
+          Networks.TESTNET,
+          signTx,
+          services,
+          vi.fn().mockResolvedValue(response({}, 404)),
+        ),
+      ).resolves.toEqual({ status: 'already-cancelled' });
+      expect(signTx).not.toHaveBeenCalled();
+    });
+
+    it('leaves submission failures visible to the caller without a success result', async () => {
+      const services = dependencies();
+      services.submit.mockRejectedValue(new Error('Submission failed'));
+
+      await expect(
+        cancelOpenOffer(
+          offer,
+          address,
+          Networks.TESTNET,
+          vi.fn().mockResolvedValue('SIGNED_XDR'),
+          services,
+          vi.fn().mockResolvedValue(response(currentRecord)),
+        ),
+      ).rejects.toThrow('Submission failed');
     });
   });
 

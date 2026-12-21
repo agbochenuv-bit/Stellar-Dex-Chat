@@ -19,6 +19,16 @@ export function useOpenOffers(
   });
 
   const refresh = useCallback(() => setReloadId((current) => current + 1), []);
+  const removeOffer = useCallback((offerId: string) => {
+    setState((current) =>
+      current.status === 'available'
+        ? {
+            ...current,
+            offers: current.offers.filter((offer) => offer.id !== offerId),
+          }
+        : current,
+    );
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -44,5 +54,5 @@ export function useOpenOffers(
     };
   }, [address, network, networkPassphrase, reloadId]);
 
-  return { ...state, refresh };
+  return { ...state, refresh, removeOffer };
 }

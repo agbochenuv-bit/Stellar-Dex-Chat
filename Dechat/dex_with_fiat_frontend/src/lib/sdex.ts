@@ -1,4 +1,5 @@
 import {
+  Account,
   Asset,
   BASE_FEE,
   Horizon,
@@ -459,14 +460,21 @@ function offerAssetsMatch(
 
 export async function cancelOpenOffer(
   expected: OpenOffer,
+  connectedAddress: string,
   networkPassphrase: string,
   signTx: (xdr: string) => Promise<string>,
+  dependencies: CancelOfferDependencies = DEFAULT_CANCEL_OFFER_DEPENDENCIES,
   fetcher: typeof fetch = fetch,
 ): Promise<{ status: 'cancelled' | 'already-cancelled'; hash?: string }> {
+  assertPublicKey(connectedAddress);
+  if (expected.seller !== connectedAddress) {
+    throw new Error(
+      'Only the connected account that owns this offer can cancel it.',
+    );
+  }
   assertPublicKey(expected.seller);
   const config = getStellarNetworkConfig(expected.network, networkPassphrase);
-  const horizon = new Horizon.Server(config.horizonUrl);
-  const account = await horizon.loadAccount(expected.seller);
+  const account = await dependencies.loadAccount(expected.seller, config);
   let latest: HorizonOfferResponse;
   try {
     latest = await fetchHorizonJson<HorizonOfferResponse>(
@@ -501,6 +509,21 @@ export async function cancelOpenOffer(
     .setTimeout(180)
     .build();
   const signedXdr = await signTx(transaction.toXDR());
-  const hash = await submitSignedXdr(signedXdr, config.name, config.passphrase);
+  const hash = await dependencies.submit(signedXdr, config);
   return { status: 'cancelled', hash };
 }
+
+export interface CancelOfferDependencies {
+  loadAccount: (
+    address: string,
+    config: StellarNetworkConfig,
+  ) => Promise<Account>;
+  submit: (signedXdr: string, config: StellarNetworkConfig) => Promise<string>;
+}
+
+const DEFAULT_CANCEL_OFFER_DEPENDENCIES: CancelOfferDependencies = {
+  loadAccount: (address, config) =>
+    new Horizon.Server(config.horizonUrl).loadAccount(address),
+  submit: (signedXdr, config) =>
+    submitSignedXdr(signedXdr, config.name, config.passphrase),
+};

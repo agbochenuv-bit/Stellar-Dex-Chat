@@ -6,11 +6,14 @@ import { useStellarWallet } from '@/contexts/StellarWalletContext';
 import { useOpenOffers } from '@/hooks/useOpenOffers';
 import {
   buildCreateOfferXdr,
+  cancelOpenOffer,
   createOfferReview,
   fetchAccountAssets,
   formatAssetName,
   OfferDraft,
+  OpenOffer,
   OfferReview,
+  StaleOfferError,
   StellarAsset,
   submitSignedXdr,
 } from '@/lib/sdex';
@@ -29,6 +32,16 @@ export default function SdexOffersPage() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [offerToCancel, setOfferToCancel] = useState<OpenOffer | null>(null);
+  const [cancelError, setCancelError] = useState<string | null>(null);
+  const [cancelNotice, setCancelNotice] = useState<string | null>(null);
+  const [cancellingId, setCancellingId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setOfferToCancel(null);
+    setCancelError(null);
+    setCancelNotice(null);
+  }, [connection.address, connection.network, connection.networkPassphrase]);
 
   useEffect(() => {
     let active = true;
@@ -163,6 +176,42 @@ export default function SdexOffersPage() {
     }
   };
 
+  const handleCancel = async () => {
+    if (!offerToCancel || !connection.isConnected || !connection.address)
+      return;
+    const selectedOffer = offerToCancel;
+    setCancellingId(selectedOffer.id);
+    setCancelError(null);
+    setCancelNotice(null);
+    try {
+      const result = await cancelOpenOffer(
+        selectedOffer,
+        connection.address,
+        connection.networkPassphrase,
+        signTx,
+      );
+      openOffers.removeOffer(selectedOffer.id);
+      setOfferToCancel(null);
+      setCancelNotice(
+        result.status === 'cancelled'
+          ? `Cancellation submitted for offer #${selectedOffer.id}. Transaction: ${result.hash}`
+          : `Offer #${selectedOffer.id} is already closed and has been removed.`,
+      );
+    } catch (cause) {
+      setCancelError(
+        cause instanceof Error
+          ? cause.message
+          : 'Offer cancellation failed. The offer remains listed.',
+      );
+      if (cause instanceof StaleOfferError) {
+        setOfferToCancel(null);
+        openOffers.refresh();
+      }
+    } finally {
+      setCancellingId(null);
+    }
+  };
+
   return (
     <main className="min-h-screen bg-slate-950 px-4 py-8 text-slate-100">
       <div className="mx-auto max-w-3xl">
@@ -246,9 +295,74 @@ export default function SdexOffersPage() {
                         Remaining: {offer.amount} {offer.selling.code}
                       </p>
                       <p>Price: {offer.price}</p>
+                      <button
+                        className="w-fit rounded border border-red-800 px-3 py-1 text-red-300 hover:bg-red-950 sm:col-span-2"
+                        onClick={() => {
+                          setCancelError(null);
+                          setCancelNotice(null);
+                          setOfferToCancel(offer);
+                        }}
+                        type="button"
+                      >
+                        Cancel offer
+                      </button>
                     </li>
                   ))}
                 </ul>
+              )}
+              {offerToCancel && (
+                <section
+                  aria-labelledby="cancel-offer-title"
+                  className="mt-4 rounded-lg border border-amber-700 bg-amber-950/50 p-4"
+                  role="dialog"
+                >
+                  <h3 className="font-medium" id="cancel-offer-title">
+                    Confirm offer cancellation
+                  </h3>
+                  <p className="mt-2 break-words text-sm">
+                    Cancel offer #{offerToCancel.id}: sell{' '}
+                    {formatAssetName(offerToCancel.selling)} for{' '}
+                    {formatAssetName(offerToCancel.buying)}. Remaining amount:{' '}
+                    {offerToCancel.amount} {offerToCancel.selling.code}.
+                  </p>
+                  <p className="mt-2 text-xs text-amber-200">
+                    This will request a wallet signature for the exact offer
+                    above.
+                  </p>
+                  <div className="mt-4 flex gap-3">
+                    <button
+                      className="rounded-lg bg-red-700 px-4 py-2 text-sm font-medium hover:bg-red-600 disabled:opacity-50"
+                      disabled={cancellingId === offerToCancel.id}
+                      onClick={() => void handleCancel()}
+                      type="button"
+                    >
+                      {cancellingId === offerToCancel.id
+                        ? 'Checking and submitting…'
+                        : 'Confirm cancellation'}
+                    </button>
+                    <button
+                      className="rounded-lg border border-slate-600 px-4 py-2 text-sm hover:bg-slate-800"
+                      disabled={cancellingId === offerToCancel.id}
+                      onClick={() => setOfferToCancel(null)}
+                      type="button"
+                    >
+                      Keep offer
+                    </button>
+                  </div>
+                </section>
+              )}
+              {cancelError && (
+                <p className="mt-4 text-sm text-red-300" role="alert">
+                  {cancelError}
+                </p>
+              )}
+              {cancelNotice && (
+                <p
+                  className="mt-4 break-all text-sm text-emerald-300"
+                  role="status"
+                >
+                  {cancelNotice}
+                </p>
               )}
             </section>
             {assetsLoading ? (
