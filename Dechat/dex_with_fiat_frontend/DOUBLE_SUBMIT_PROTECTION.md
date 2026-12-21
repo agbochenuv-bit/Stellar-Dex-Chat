@@ -208,116 +208,105 @@ Tests cover:
 - ✅ Failure path: `submitted -> failed` is terminal and not retried
 - ✅ Expiry path: `pending -> expired` requires a rebuild, not a resubmit
 - ✅ Recovery: a persisted `submitted` record reconciles by hash, never resubmits
-- ✅ Authorization: a resumed record whose `walletAddress` no longer matches the
-  active wallet is rejected before any submission
 
-## Diagnostic Logging
+## Offline-First Resilience and Replay Architecture
 
-All suppressed duplicate attempts are logged to the console with the following information:
+Location: `src/lib/resilience/` (offline state, cached-vs-authoritative state, stale-request guards, replay policy, persistence rules)
 
-```javascript
-{
-  actionName: 'action_name',
-  isProcessing: boolean,
-  timeSinceLastExecution: number,
-  cooldownMs: number,
-  timestamp: ISO string
-}
-```
+Network interruptions must not leave transaction UI, chat state, or payout
+status ambiguous. The frontend therefore defines an explicit degraded-mode
+architecture rather than relying on isolated per-component fallbacks.
 
-This allows developers and support teams to:
+### Supported read-only features while offline
 
-- Identify UI/UX issues causing users to double-click
-- Monitor for potential bugs or race conditions
-- Track user behavior patterns
-- Debug submission issues
+When connectivity is lost the app enters an explicit **offline / read-only**
+mode. The following remain available from cache:
 
-## Testing
+- Viewing previously loaded chat history (read-only, no sending)
+- Viewing last-known quote and transaction/payout status snapshots
+- Navigating the offline shell and previously visited routes
 
-### Unit Tests
+Unavailable while offline (disabled with an explanatory banner):
 
-Location: `src/hooks/__tests__/useIdempotentAction.test.ts`
+- Sending chat messages
+- Requesting fresh quotes
+- Submitting transactions, deposits, withdrawals, or payouts
+- Any action that requires authoritative server confirmation
 
-Tests cover:
+A persistent, visible banner communicates degraded capabilities ("Offline —
+showing cached data. Sending and financial actions are disabled.") and clears
+only once connectivity is restored and authoritative data is refetched.
 
-- ✅ Successful action execution
-- ✅ Duplicate submission prevention during cooldown
-- ✅ Execution allowed after cooldown period
-- ✅ Processing state tracking
-- ✅ Suppressed duplicate logging
-- ✅ Unique idempotency key generation
-- ✅ State reset functionality
-- ✅ Error handling
-- ✅ Rapid-click scenarios
-- ✅ Blocking submissions while processing
+### Cached display state vs. authoritative server state
 
-### Integration Tests
+Cached data is modeled as a distinct, typed state (`source: 'cache' |
+'server'`) and is never merged silently with authoritative responses. Any UI
+rendering cached data is visibly labeled (e.g. "Cached — last updated
+<timestamp>") so it cannot be mistaken for final status. Authoritative server
+responses always supersede cached state and clear the cached label. Final
+financial status (confirmed/failed/expired) is only ever shown from an
+authoritative source; a cached snapshot is never presented as final.
 
-**ChatInput Tests**
-Location: `src/components/__tests__/ChatInput.rapid-click.test.tsx`
+### Stale submissions and stale async responses
 
-Tests cover:
+- Every async request carries a monotonically increasing request id / abort
+  signal; responses whose id is no longer current are discarded rather than
+  applied to state.
+- Quotes are bound to a request timestamp and TTL; a quote older than its TTL
+  (or superseded by a newer quote request) is rejected at submit time and the
+  user is asked to refresh, preventing stale-quote submissions.
+- Submissions are guarded by the idempotent action hook above and by the
+  pre-submit revalidation snapshot, so a stale or duplicate submission cannot
+  be sent.
 
-- ✅ Preventing duplicate submissions on rapid Enter presses
-- ✅ Preventing duplicate submissions on rapid button clicks
-- ✅ Button disabled state while processing
-- ✅ Submission allowed after cooldown
-- ✅ No submission when loading
-- ✅ Logging suppressed attempts
-- ✅ Input clearing after submission
-- ✅ Form submission event handling
+### What may queue and what must never queue
 
-**BankDetailsModal Tests**
-Location: `src/components/__tests__/BankDetailsModal.rapid-click.test.tsx`
+**May queue (explicit replay only):**
 
-Tests cover:
+- Non-financial, idempotent user intents such as draft chat messages or
+  preference updates, stored in a bounded queue with a max size and TTL.
 
-- ✅ Preventing duplicate payout confirmations
-- ✅ Idempotency key inclusion in API requests
-- ✅ Button disabled state while processing
-- ✅ Logging suppressed attempts
+**Must never queue implicitly:**
 
-**Pre-Submit Revalidation Tests**
-Location: `src/components/__tests__/StellarFiatModal.revalidation.test.tsx`
+- Any financial action: transactions, deposits, withdrawals, payouts, or
+  transfers.
+- Any action whose effect depends on a quote, balance, or wallet/network
+  identity captured before going offline.
 
-Tests cover:
+Financial actions are never submitted automatically after connectivity
+recovers. When connectivity returns, the user is shown that they were offline
+and must explicitly re-initiate the action against fresh authoritative state
+(re-fetched quote, revalidated wallet/network/contract identity).
 
-- ✅ Normal path: unchanged wallet/network/contract submits the XDR
-- ✅ Aborts with recoverable message when wallet address changed
-- ✅ Aborts with recoverable message when network passphrase changed
-- ✅ Aborts with recoverable message when contract identity changed
-- ✅ No XDR submitted on abort
+### Explicit, scoped, bounded replay
 
-## API Integration
+Replay is opt-in and scoped: queued non-financial intents are surfaced to the
+user with an explicit "Replay" affordance, never auto-flushed. Replay is
+bounded by queue size, per-item TTL, and a max retry count; expired or
+over-limit items are dropped and reported. Replay of a financial action is not
+supported by design — the user must re-confirm it manually.
 
-### Idempotency Keys
+### Sensitive state persistence and eviction rules
 
-All critical API endpoints should accept and respect the `X-Idempotency-Key` header:
+- Only the minimum non-sensitive data is persisted (see the transaction
+  recovery record above and the bounded replay queue).
+- No secrets, private keys, signed XDR blobs, or raw credentials are ever
+  written to browser storage.
+- Sensitive cached state (e.g. account/balance snapshots, payout details) is
+  cleared on logout, on explicit user clear, and on eviction when its TTL
+  expires; the replay queue is likewise bounded and evicted by TTL/size.
+- Persistence keys are namespaced and versioned so stale schema records are
+  discarded on load rather than misread.
 
-```typescript
-headers: {
-  'Content-Type': 'application/json',
-  'X-Idempotency-Key': idempotencyKey,
-}
-```
+### Test plan
 
-**Format:** `{action_name}_{timestamp}_{random_string}`
-
-**Example:** `payout_confirm_1234567890_abc123def`
-
-### Provider-accepted requests with timed-out responses
-
-An initiation timeout after the provider connection is established is an
-ambiguous outcome: the provider may already have accepted the transfer.
-Recovery must query the provider using the original reference and credential
-version. A missing status result is still ambiguous, not evidence that the
-provider rejected the transfer, so it remains pending for later reconciliation.
-Neither case is added to the automatic initiation retry queue; only a proven
-pre-connection rejection may be retried.
-
-The deterministic sandbox contract tests at
-`src/lib/payout/providers/__tests__/sandboxAmbiguousOutcomes.test.ts` cover
-accepted-but-timeout recovery, duplicate references, status-not-found, and
-delayed webhook ordering. They assert that reconciliation does not resubmit an
-accepted transfer and that ambiguous outcomes remain pending rather than being
-marked failed.
+- Playwright offline/online transition tests: banner appears, read-only
+  features work, financial actions are disabled, and no financial action is
+  submitted automatically on reconnect.
+- Stale response and stale quote tests: superseded responses are discarded and
+  expired quotes are rejected at submit time.
+- Persistence eviction and restart tests: bounded queue and sensitive cache are
+  evicted by TTL/size and cleared on logout; state rehydrates correctly after
+  restart.
+- Explicit replay tests: safe queued intents replay only on explicit user
+  action; unsafe/financial actions are never replayed implicitly.
