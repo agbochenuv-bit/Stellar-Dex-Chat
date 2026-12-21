@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { FormEvent, useEffect, useMemo, useState } from 'react';
 import { useStellarWallet } from '@/contexts/StellarWalletContext';
+import { useOpenOffers } from '@/hooks/useOpenOffers';
 import {
   buildCreateOfferXdr,
   createOfferReview,
@@ -16,6 +17,11 @@ import {
 
 export default function SdexOffersPage() {
   const { connection, connect, signTx } = useStellarWallet();
+  const openOffers = useOpenOffers(
+    connection.isConnected ? connection.address : '',
+    connection.network,
+    connection.networkPassphrase,
+  );
   const [assets, setAssets] = useState<StellarAsset[]>([]);
   const [assetsLoading, setAssetsLoading] = useState(false);
   const [draft, setDraft] = useState<OfferDraft | null>(null);
@@ -191,6 +197,60 @@ export default function SdexOffersPage() {
             <p className="mb-6 break-all text-sm text-slate-400">
               {connection.address} · {connection.network}
             </p>
+            <section
+              aria-labelledby="open-offers-title"
+              className="mb-6 rounded-xl border border-slate-700 bg-slate-900 p-6"
+            >
+              <div className="mb-4 flex items-center justify-between gap-4">
+                <h2 className="text-xl font-medium" id="open-offers-title">
+                  Open offers
+                </h2>
+                <button
+                  className="rounded-lg border border-slate-600 px-3 py-1.5 text-sm hover:bg-slate-800"
+                  disabled={openOffers.status === 'loading'}
+                  onClick={openOffers.refresh}
+                  type="button"
+                >
+                  Refresh
+                </button>
+              </div>
+              {openOffers.status === 'loading' ? (
+                <p role="status">Loading open offers…</p>
+              ) : openOffers.status === 'unavailable' ? (
+                <p className="text-sm text-red-300" role="alert">
+                  Open offers are unavailable: {openOffers.error}
+                </p>
+              ) : openOffers.status === 'available' &&
+                openOffers.offers.length === 0 ? (
+                <p className="text-sm text-slate-400">
+                  This account has no open offers on {connection.network}.
+                </p>
+              ) : (
+                <ul className="divide-y divide-slate-700">
+                  {openOffers.offers.map((offer) => (
+                    <li
+                      className="grid gap-1 py-3 text-sm sm:grid-cols-2"
+                      key={`${offer.network}:${offer.id}`}
+                    >
+                      <p>
+                        Offer <span className="font-mono">#{offer.id}</span>
+                      </p>
+                      <p>
+                        Status: <span className="text-emerald-300">Open</span>
+                      </p>
+                      <p className="break-words">
+                        Pair: {formatAssetName(offer.selling)} →{' '}
+                        {formatAssetName(offer.buying)}
+                      </p>
+                      <p>
+                        Remaining: {offer.amount} {offer.selling.code}
+                      </p>
+                      <p>Price: {offer.price}</p>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
             {assetsLoading ? (
               <p role="status">Loading account assets…</p>
             ) : error && assets.length === 0 ? (

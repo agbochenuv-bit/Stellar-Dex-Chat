@@ -404,8 +404,10 @@ export async function listOpenOffers(
         throw new Error('Horizon returned an invalid pagination link.');
       }
       visited.add(url);
-      const page: HorizonOffersPage =
-        await fetchHorizonJson<HorizonOffersPage>(url, fetcher);
+      const page: HorizonOffersPage = await fetchHorizonJson<HorizonOffersPage>(
+        url,
+        fetcher,
+      );
       for (const record of page._embedded?.records ?? []) {
         const id = String(record.id);
         if (ids.has(id) || record.seller !== address) continue;

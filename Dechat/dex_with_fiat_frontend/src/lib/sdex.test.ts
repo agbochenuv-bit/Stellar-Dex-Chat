@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   createOfferReview,
   getStellarNetworkConfig,
+  listOpenOffers,
   OfferDraft,
   StellarAsset,
 } from './sdex';
@@ -42,6 +43,92 @@ describe('SDEX offer review', () => {
       expiration:
         'Until cancelled (Stellar offers do not expire automatically)',
       expirationPolicy: 'until-cancelled',
+    });
+  });
+
+  describe('SDEX open offers', () => {
+    const address = 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF';
+    const offer = (id: string, seller = address) => ({
+      id,
+      seller,
+      amount: '2.0000000',
+      price: '0.5',
+      price_r: { n: 1, d: 2 },
+      selling: { asset_type: 'native' },
+      buying: {
+        asset_type: 'credit_alphanum4',
+        asset_code: 'USD',
+        asset_issuer: 'GISSUER',
+      },
+      last_modified_time: '2026-01-01T00:00:00Z',
+    });
+    const response = (body: unknown, status = 200) =>
+      ({
+        ok: status >= 200 && status < 300,
+        status,
+        json: async () => body,
+      }) as Response;
+
+    it('paginates within the selected account and deduplicates offer IDs', async () => {
+      const fetcher = vi
+        .fn()
+        .mockResolvedValueOnce(
+          response({
+            _embedded: { records: [offer('1')] },
+            _links: {
+              next: {
+                href: 'https://horizon.stellar.org/accounts/page-2',
+              },
+            },
+          }),
+        )
+        .mockResolvedValueOnce(
+          response({
+            _embedded: {
+              records: [offer('1'), offer('2'), offer('foreign', 'GOTHER')],
+            },
+          }),
+        );
+
+      const result = await listOpenOffers(
+        address,
+        'PUBLIC',
+        undefined,
+        fetcher,
+      );
+
+      expect(result).toMatchObject({
+        status: 'available',
+        offers: [
+          { id: '1', status: 'open', network: 'PUBLIC', amount: '2.0000000' },
+          { id: '2', status: 'open', network: 'PUBLIC', amount: '2.0000000' },
+        ],
+      });
+      expect(fetcher).toHaveBeenCalledTimes(2);
+      expect(String(fetcher.mock.calls[0][0])).toContain(
+        `/accounts/${address}/offers?`,
+      );
+      expect(String(fetcher.mock.calls[0][0])).toContain(
+        'https://horizon.stellar.org',
+      );
+    });
+
+    it('returns a successful empty result separately from unavailable data', async () => {
+      const emptyResult = await listOpenOffers(
+        address,
+        'TESTNET',
+        undefined,
+        vi.fn().mockResolvedValue(response({ _embedded: { records: [] } })),
+      );
+      const unavailableResult = await listOpenOffers(
+        address,
+        'TESTNET',
+        undefined,
+        vi.fn().mockResolvedValue(response({}, 503)),
+      );
+
+      expect(emptyResult).toEqual({ status: 'available', offers: [] });
+      expect(unavailableResult.status).toBe('unavailable');
     });
   });
 
