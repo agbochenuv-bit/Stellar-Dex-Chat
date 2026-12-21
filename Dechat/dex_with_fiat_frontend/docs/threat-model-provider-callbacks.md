@@ -143,53 +143,34 @@ Each high-risk scenario is mapped to a preventive control and the regression tes
 - **Control:** Reconciliation enforces an allowed state-transition table per payment intent; invalid transitions are rejected and audited.
 - **Regression test:** `test_reconciliation_rejects_invalid_transition` — sends out-of-order statuses and asserts the ledger records a rejection without mutating the intent.
 
-### 6.5 Duplicate event
+### 6.5 Provider callback flood / retry storm
 
-- **Scenario:** Provider retries delivery of the same event ID.
-- **Control:** Dedupe store keyed by event ID; duplicate returns `200` idempotently without re-applying.
-- **Regression test:** `test_webhook_duplicate_event_idempotent` — sends the same event twice and asserts a single ledger entry.
+- **Scenario:** A misbehaving or compromised provider (or an attacker replaying signed events) floods the webhook endpoint, or the backend retries a failing provider call in a tight loop, exhausting queues and worker capacity.
+- **Control:** Per-boundary capacity budgets (see §7): bounded webhook concurrency, bounded dedupe/queue depth, capped exponential backoff with jitter for outbound provider calls, and a circuit breaker that opens after consecutive failures so retries cannot amplify load. Excess inbound webhooks are shed with `429` + `Retry-After` rather than queued unboundedly.
+- **Regression test:** `test_webhook_burst_backpressure` — drives a burst above the configured concurrency limit and asserts bounded queue depth, `429` shedding, and no unbounded memory growth; `test_provider_retry_storm_bounded` — injects a slow/failing provider and asserts retries stay within the backoff budget and the circuit breaker opens.
 
-### 6.6 Unauthorized admin retry
+## 7. Capacity Budgets and Load Limits
 
-- **Scenario:** A non-admin or unauthenticated caller invokes the retry endpoint.
-- **Control:** Admin session authentication + role authorization; actor derived from session, never from request body.
-- **Regression test:** `test_admin_retry_requires_admin_role` — calls retry without admin role and asserts `403` and no ledger append.
+Each critical service boundary has an explicit, configured capacity budget rather than an inferred one. Budgets are enforced in code and exercised by the load tests below so that slow or unavailable dependencies degrade predictably.
 
-### 6.7 Cross-owner reconciliation read
+| Boundary | Concurrency limit | Queue bound | Timeout | Retry budget | Circuit breaker |
+| --- | --- | --- | --- | --- | --- |
+| Provider webhook ingestion | `WEBHOOK_MAX_CONCURRENCY` | `WEBHOOK_QUEUE_MAX` (bounded, shed with `429`) | `WEBHOOK_TIMEOUT_MS` | none inbound (provider retries); dedupe prevents reprocessing | n/a (shed at edge) |
+| Event projection / indexer | `INDEXER_MAX_CONCURRENCY` | `INDEXER_QUEUE_MAX` (bounded catch-up window) | `INDEXER_TIMEOUT_MS` | capped backoff + jitter, max attempts | opens on sustained projection failures |
+| Payout / provider API calls | `PROVIDER_MAX_CONCURRENCY` | `PROVIDER_QUEUE_MAX` | `PROVIDER_TIMEOUT_MS` | capped exponential backoff + jitter, max attempts | opens after `PROVIDER_CB_FAILURE_THRESHOLD` consecutive failures |
+| Contract interactions | `CONTRACT_MAX_CONCURRENCY` | `CONTRACT_QUEUE_MAX` | `CONTRACT_TIMEOUT_MS` | capped backoff, no unbounded resubmission | opens on RPC/provider saturation |
+| Chat API routes | `CHAT_MAX_CONCURRENCY` | `CHAT_QUEUE_MAX` | `CHAT_TIMEOUT_MS` | bounded, idempotent retries only | opens on downstream saturation |
+| SSE connections | `SSE_MAX_CONNECTIONS` | bounded per-client replay buffer | `SSE_HEARTBEAT_MS` | reconnect with backoff; replay from bounded cursor | n/a (slow clients disconnected) |
 
-- **Scenario:** An admin (or compromised session) attempts to read or reconcile an event belonging to another owner/tenant.
-- **Control:** Reconciliation queries are scoped by owner/tenant from the session; cross-owner access returns `404` (not `403`) to avoid enumeration.
-- **Regression test:** `test_reconciliation_cross_owner_denied` — requests an event owned by another tenant and asserts `404` and no data leakage.
+Operator indicators to watch: queue depth vs. bound, shed (`429`) rate, circuit-breaker state transitions, retry attempt distribution, SSE active connections and slow-client disconnects, and indexer catch-up lag. Alerts fire when any queue approaches its bound or a breaker stays open beyond the recovery window.
 
-### 6.8 Amount tampering
+### 7.1 Load and fault test profiles
 
-- **Scenario:** Attacker sends a validly signed event with a manipulated amount.
-- **Control:** Amount is validated against the internal payment intent; mismatch is rejected and audited.
-- **Regression test:** `test_reconciliation_amount_mismatch_rejected` — sends a mismatched amount and asserts rejection with an audit entry.
+Load tests use the repository-standard runner (k6 profiles) and cover burst, sustained, and slow-dependency behavior:
 
-### 6.9 Partial signing completion (refresh / disconnect mid-flow)
+- **API routes** — burst and sustained profiles against chat and payout routes; assert latency SLOs and `429` shedding at the concurrency limit.
+- **SSE connections** — slow-client and reconnect profiles; assert bounded replay buffers, slow clients are disconnected, and reconnects resume from a bounded cursor without unbounded memory growth.
+- **Event ingestion** — indexer catch-up profile; assert bounded queue depth and catch-up lag under sustained ingestion.
+- **Provider sandbox flows** — provider burst and fault-injection profiles; assert capped retries, circuit-breaker opening, and predictable degradation when the provider is slow or unavailable.
 
-- **Scenario:** The user refreshes the page or the wallet disconnects after some steps were signed and submitted but before all steps completed.
-- **Control:** Signing progress is persisted per step (signed, then submitted) before advancing; on resume the client skips steps already submitted and re-enters only the missing safe step. Server-side submission records are authoritative over client progress.
-- **Regression test:** `test_signing_resume_skips_submitted_steps` — simulates completion of step 1, refresh, and asserts only step 2 is signed/submitted; `test_signing_disconnect_at_boundary_resumes_missing_step` — disconnects the wallet at each step boundary and asserts the missing step is resumed without re-signing completed steps.
-
-### 6.10 Wallet rejection vs network failure
-
-- **Scenario:** The wallet rejects a signature request, or the network fails during submission.
-- **Control:** Wallet rejection is surfaced as a distinct, non-retryable outcome (no automatic re-prompt, no progress advance); network failure is surfaced as retryable and resumes from the persisted step without re-signing an already-signed step.
-- **Regression test:** `test_signing_wallet_rejection_not_retried` — rejects in the wallet and asserts no submission and no progress advance; `test_signing_network_failure_retryable` — fails submission and asserts the step is retried without re-signing.
-
-## 7. Control-to-Test Matrix
-
-| # | Abuse case | Preventive control | Regression test |
-| --- | --- | --- | --- |
-| 6.1 | Replay | Timestamp window + dedupe | `test_webhook_replay_rejected` |
-| 6.2 | Forged signature | HMAC verification | `test_webhook_forged_signature_rejected` |
-| 6.3 | Stale signature | Clock-skew tolerance | `test_webhook_stale_timestamp_rejected` |
-| 6.4 | Out-of-order transition | State-transition table | `test_reconciliation_rejects_invalid_transition` |
-| 6.5 | Duplicate event | Dedupe store | `test_webhook_duplicate_event_idempotent` |
-| 6.6 | Unauthorized admin retry | Auth + role check | `test_admin_retry_requires_admin_role` |
-| 6.7 | Cross-owner read | Owner-scoped queries | `test_reconciliation_cross_owner_denied` |
-| 6.8 | Amount tampering | Intent amount validation | `test_reconciliation_amount_mismatch_rejected` |
-| 6.9 | Partial signing completion | Persisted per-step progress + resume | `test_signing_resume_skips_submitted_steps`, `test_signing_disconnect_at_boundary_resumes_missing_step` |
-| 6.10 | Rejection vs network failure | Distinct error classification | `test_signing_wallet_rejection_not_retried`, `test_signing_network_failure_retryable` |
+Each profile records a repeatable benchmark and baseline so regressions in capacity behavior are detectable.

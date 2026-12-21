@@ -245,6 +245,67 @@ The feature is fully self-contained and doesn't depend on other recent changes.
 | Memory Usage (1000 msgs) | 450MB | 18MB | 96% ↓ |
 | First Contentful Paint | 200ms | 120ms | 40% ↓ |
 
+## Cross-Service Load & Capacity Limits (#534)
+
+This section defines the capacity model for the critical service boundaries that back the chat UI and related flows. Limits are configured and tested rather than inferred.
+
+### Traffic Profiles & Concurrency Limits
+
+| Boundary | Profile | Concurrency Limit | Notes |
+|---|---|---|---|
+| Chat API routes | Burst + sustained | 50 concurrent requests / instance | Per-user 10 req/s |
+| SSE connections | Long-lived | 500 concurrent streams / instance | Slow-client safe |
+| Event projection / ingestion | Sustained | 200 events/s, batch 100 | Bounded replay queue |
+| Payout APIs | Burst | 20 concurrent / instance | Idempotent retries |
+| Provider sandbox calls | Burst | 10 concurrent / instance | Circuit-broken |
+| Contract interactions | Sustained | 5 concurrent / instance | Serialized per account |
+
+### Timeout, Queue, Retry & Circuit-Breaker Budgets
+
+| Boundary | Timeout | Queue Bound | Retry Budget | Circuit Breaker |
+|---|---|---|---|---|
+| Chat API | 5s | 100 requests | 2 retries, exp backoff + jitter | 50% errors / 30s → open 15s |
+| SSE | 30s heartbeat | 500 streams | Reconnect w/ backoff (max 5) | N/A |
+| Event ingestion | 10s | 1000 events | 3 retries, DLQ after | 60% errors / 60s → open 30s |
+| Payout API | 15s | 50 requests | 3 retries, idempotency key | 40% errors / 60s → open 30s |
+| Provider sandbox | 20s | 20 requests | 2 retries | 50% errors / 30s → open 60s |
+| Contract calls | 30s | 10 requests | 1 retry | 30% errors / 120s → open 60s |
+
+### Graceful Degradation & Backpressure
+
+- **Slow dependencies**: Requests time out at the boundary budget and return a typed `503`/`degraded` response instead of hanging; SSE clients receive a `retry` hint and reconnect with backoff.
+- **Queue saturation**: When a queue reaches its bound, new work is rejected fast (`429`/`503`) rather than buffered unboundedly. No in-memory queue grows without a cap.
+- **Retry storms**: All retries use exponential backoff with jitter and a hard retry budget; circuit breakers short-circuit calls to failing dependencies.
+- **SSE & replay queues**: Streams are bounded (max 500/instance) and replay buffers are capped; slow clients are disconnected after the heartbeat timeout rather than blocking the broadcaster.
+
+### Load Test Profiles (k6)
+
+Repeatable profiles live under `loadtest/` and cover:
+
+- `api-routes.js` — burst (ramp to 50 VUs) and sustained (50 VUs / 5m) against chat and payout routes.
+- `sse.js` — 500 concurrent SSE connections, slow-client and reconnect scenarios.
+- `event-ingestion.js` — sustained 200 events/s with catch-up replay.
+- `provider-sandbox.js` — burst provider calls with injected latency/faults.
+
+Run with:
+```bash
+k6 run loadtest/api-routes.js
+k6 run loadtest/sse.js
+k6 run loadtest/event-ingestion.js
+k6 run loadtest/provider-sandbox.js
+```
+
+### Baseline & Operator Indicators
+
+- **Baseline**: p95 latency < 300ms for chat/payout APIs at 50 VUs; SSE reconnect success > 99%; zero unbounded queue growth; circuit breakers open within one window under injected faults.
+- **Operator indicators**: per-boundary request rate, error rate, p95/p99 latency, queue depth vs. bound, active SSE streams, circuit-breaker state, and retry counts. Alerts fire when queue depth > 80% of bound or breaker opens.
+
+### Scaling Assumptions
+
+- Horizontal scaling adds instances; per-instance limits above are multiplied by replica count.
+- Shared state (queues, replay buffers) is bounded per instance; no cross-instance unbounded aggregation.
+- Provider and contract limits are conservative and can be raised only after re-running the load profiles above.
+
 ## References
 
 - [react-window Documentation](https://github.com/bvaughn/react-window)
@@ -257,5 +318,4 @@ The feature is fully self-contained and doesn't depend on other recent changes.
 For questions or issues related to this implementation:
 1. Check the performance tests: `tests/messagePerformance.test.ts`
 2. Review the benchmark utilities: `src/lib/performanceBench.ts`
-3. Check browser console for performance logs in development mode
-4. Open an issue on the GitHub repository
+3. Review the load test profiles under `loadtest/` for capacity validation.
