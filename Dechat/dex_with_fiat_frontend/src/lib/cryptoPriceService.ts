@@ -39,6 +39,12 @@ export interface TokenPriceWithChange {
   currency: string;
 }
 
+export interface FreshCryptoPrice {
+  price: number;
+  currency: string;
+  timestamp: string;
+}
+
 export interface TickerData {
   [symbol: string]: TokenPriceWithChange;
 }
@@ -173,6 +179,68 @@ export async function fetchCryptoPrices(
       providerResponseId,
     };
   }
+}
+
+/**
+ * Fetch a live quote without stale hardcoded fallbacks or cached zero values.
+ */
+export async function fetchFreshCryptoPrices(
+  tokenSymbols: string[],
+  vsCurrency: string = 'usd',
+  fetcher: typeof fetch = fetch,
+): Promise<Record<string, FreshCryptoPrice>> {
+  const currency = vsCurrency.toLowerCase();
+  if (!SUPPORTED_CURRENCIES.includes(currency)) {
+    throw new Error(`Unsupported valuation currency: ${vsCurrency}`);
+  }
+
+  const symbols = Array.from(
+    new Set(tokenSymbols.map((symbol) => symbol.toUpperCase())),
+  );
+  const tokenIds = symbols
+    .map((symbol) => TOKEN_IDS[symbol])
+    .filter((tokenId): tokenId is string => Boolean(tokenId));
+  if (tokenIds.length === 0) return {};
+
+  const url = new URL('https://api.coingecko.com/api/v3/simple/price');
+  url.searchParams.set('ids', tokenIds.join(','));
+  url.searchParams.set('vs_currencies', currency);
+  url.searchParams.set('include_last_updated_at', 'true');
+
+  const response = await fetcher(url.toString(), {
+    headers: { Accept: 'application/json' },
+  });
+  if (!response.ok) {
+    throw new Error(
+      `Live price request failed: ${response.status} ${response.statusText}`,
+    );
+  }
+
+  const data = (await response.json()) as Record<
+    string,
+    Record<string, number>
+  >;
+  const receivedAt = new Date().toISOString();
+  const prices: Record<string, FreshCryptoPrice> = {};
+  for (const symbol of symbols) {
+    const tokenId = TOKEN_IDS[symbol];
+    if (!tokenId) continue;
+    const tokenData = data[tokenId];
+    const price = tokenData?.[currency];
+    if (typeof price !== 'number' || !Number.isFinite(price) || price <= 0) {
+      continue;
+    }
+    const updatedAt = tokenData.last_updated_at;
+    prices[symbol] = {
+      price,
+      currency,
+      timestamp:
+        typeof updatedAt === 'number' && Number.isFinite(updatedAt)
+          ? new Date(updatedAt * 1000).toISOString()
+          : receivedAt,
+    };
+  }
+  return prices;
 }
 
 /**

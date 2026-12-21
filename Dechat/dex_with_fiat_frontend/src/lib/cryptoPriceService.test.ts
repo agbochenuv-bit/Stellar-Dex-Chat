@@ -10,6 +10,7 @@ const {
   clearPriceCache,
   fetchTickerData,
   fetchLockedQuote,
+  fetchFreshCryptoPrices,
 } = await import('./cryptoPriceService');
 
 describe('cryptoPriceService', () => {
@@ -196,6 +197,47 @@ describe('cryptoPriceService', () => {
           'A current FX quote is unavailable.',
         );
       });
+    });
+  });
+
+  describe('fetchFreshCryptoPrices', () => {
+    it('returns only live positive quotes and their source timestamps', async () => {
+      mockFetch.mockResolvedValue({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            stellar: { usd: 0.12, last_updated_at: 1735689600 },
+          }),
+      });
+
+      const prices = await fetchFreshCryptoPrices(['XLM', 'UNKNOWN'], 'USD');
+
+      expect(prices).toEqual({
+        XLM: {
+          price: 0.12,
+          currency: 'usd',
+          timestamp: '2025-01-01T00:00:00.000Z',
+        },
+      });
+    });
+
+    it('throws on API failure instead of returning fallback prices', async () => {
+      mockFetch.mockResolvedValue({
+        ok: false,
+        status: 429,
+        statusText: 'Too Many Requests',
+      });
+
+      await expect(fetchFreshCryptoPrices(['XLM'], 'usd')).rejects.toThrow(
+        'Live price request failed: 429',
+      );
+    });
+
+    it('omits unsupported currencies rather than fabricating a quote', async () => {
+      await expect(fetchFreshCryptoPrices(['XLM'], 'xyz')).rejects.toThrow(
+        'Unsupported valuation currency',
+      );
+      expect(mockFetch).not.toHaveBeenCalled();
     });
   });
 

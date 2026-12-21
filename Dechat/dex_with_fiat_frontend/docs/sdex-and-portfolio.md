@@ -12,7 +12,9 @@ Open-offer and balance requests are scoped to the connected account. A Horizon
 failure is shown as unavailable data, separately from a successful empty
 result. Portfolio prices are indicative, denominated in USD, timestamped, and
 shown only when a supported live price is available; a failed price request
-never changes or hides the raw balance.
+never changes or hides the raw balance. Native XLM is currently the only asset
+with a trusted price mapping; trustline symbols alone are not sufficient to
+establish an issuer's identity or valuation.
 
 Creating an offer requires a separate review step before the wallet is asked
 to sign. Cancelling an offer shows its identifier and asset pair, then refreshes

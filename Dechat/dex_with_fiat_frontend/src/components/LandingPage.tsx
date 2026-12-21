@@ -823,6 +823,12 @@ export default function LandingPage() {
                   Create SDEX offer
                 </a>
                 <a
+                  href="/portfolio"
+                  className="block text-gray-400 hover:text-white transition-colors"
+                >
+                  View portfolio
+                </a>
+                <a
                   href="#"
                   className="block text-gray-400 hover:text-white transition-colors"
                 >
