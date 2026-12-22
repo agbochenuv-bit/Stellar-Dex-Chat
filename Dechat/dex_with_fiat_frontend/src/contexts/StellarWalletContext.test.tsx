@@ -276,7 +276,6 @@ describe('StellarWalletContext', () => {
         'User rejected',
       );
     });
-
     it('rejects when account switches prior to signing (Issue #54)', async () => {
       const { result } = renderHook(() => useStellarWallet(), { wrapper });
 
@@ -293,6 +292,7 @@ describe('StellarWalletContext', () => {
           networkPassphrase: Networks.TESTNET,
         }),
       ).rejects.toThrow('WALLET_CONTEXT_CHANGED');
+      expect(freighter.signTransaction).not.toHaveBeenCalled();
     });
 
     it('rejects when network switches prior to signing (Issue #54)', async () => {
@@ -314,6 +314,7 @@ describe('StellarWalletContext', () => {
           networkPassphrase: Networks.TESTNET,
         }),
       ).rejects.toThrow('WALLET_CONTEXT_CHANGED');
+      expect(freighter.signTransaction).not.toHaveBeenCalled();
     });
 
     it('rejects when wallet disconnects prior to signing (Issue #54)', async () => {

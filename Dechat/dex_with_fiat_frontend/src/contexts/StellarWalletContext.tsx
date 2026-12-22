@@ -74,7 +74,6 @@ export interface MockStellarWalletState {
 
 export const MOCK_WALLET_DEFAULT_ADDRESS =
   'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF';
-=======
 
 async function getFreighterAccounts(): Promise<{
   accounts: string[];

@@ -31,6 +31,50 @@ Detected values, source lines containing them, and partial prefixes or suffixes
 are never printed to stdout, stderr, JSON reports, or log files. Plaintext
 values are discarded after fingerprinting.
 
+## Secret classification and ownership
+
+Every secret in this repository is classified by owner, purpose, environment
+scope, lifetime, and revocation method. The canonical inventory lives in
+`docs/PROVIDER_CREDENTIAL_ROTATION.md`; the scanner enforces that no secret
+material is committed, logged, or attached to issue evidence.
+
+| Class | Examples | Owner | Environment scope | Lifetime | Revocation method |
+| --- | --- | --- | --- | --- | --- |
+| Provider credentials | Payment-provider API keys, Stellar signing keys | `@leojay-net` | dev, CI, preview, production | 90 days, overlap window | Provider dashboard revoke + secret store update |
+| Webhook signing keys | Inbound/outbound webhook HMAC keys | `@leojay-net` | preview, production | 90 days, overlap window | Rotate key, keep previous key active until overlap ends, then revoke |
+| Environment secrets | Database URLs, session secrets, JWT signing keys | `@leojay-net` | dev, CI, preview, production | 180 days | Secret store rotation + deployment restart |
+| CI-only tokens | Release publishing, registry tokens | `@leojay-net` | CI | 30 days | GitHub Actions secret rotation |
+
+Secrets must never be committed to the repository, pasted into issues or PRs,
+or included in test fixtures. Synthetic fixtures must use clearly fake values
+and be covered by a fingerprint-based exception.
+
+## Rotation and overlap
+
+Provider credentials and webhook signing keys support dual-secret transitions:
+
+1. Issue the replacement credential/key at the provider and store it alongside
+the current value (for example `PROVIDER_API_KEY_NEXT` or
+`WEBHOOK_SIGNING_KEY_NEXT`).
+2. Deploy with both values present. Startup validation reports only non-secret
+status (present/absent/ambiguous) and fails closed for privileged operations
+when the active credential is missing or ambiguous.
+3. Verify traffic succeeds with the new credential while the previous one
+remains valid.
+4. Promote the new value to the primary slot, remove the previous value, and
+revoke it at the provider once the overlap window has elapsed.
+
+Overlap windows must be documented in `docs/PROVIDER_CREDENTIAL_ROTATION.md` and
+must not exceed the provider's maximum dual-key lifetime.
+
+## Startup validation
+
+Startup validation checks required secrets for the target environment and
+exposes only non-secret status: rule/class name, environment, and
+`present`/`absent`/`ambiguous`. It never prints values, prefixes, or lengths.
+Privileged endpoints fail closed when a required credential is absent or when
+both primary and next values are set without a documented overlap.
+
 ## Exception policy
 
 False positives are handled through `.github/secret-scan-exceptions.json`, whose
@@ -92,4 +136,20 @@ If a scan reports a genuine credential:
 5. **Recover** — if the match was a verified false positive, add an
    owner-approved, fingerprint-based exception with an expiry date.
 
-See `SECURITY.md` for the security-policy summary and reporting contacts.
+## Emergency rotation and provider revocation
+
+For suspected compromise, skip the normal overlap window:
+
+1. Revoke the exposed credential at the provider immediately (dashboard or
+   provider API) and confirm it is inactive.
+2. Issue a replacement with least privilege and update the deployment secret
+   store for every affected environment.
+3. Restart or redeploy so startup validation confirms the new credential is
+   present and unambiguous.
+4. Review provider audit logs for use during the exposure window and record
+   the incident in the security tracker without secret material.
+5. If a webhook signing key was exposed, rotate it and temporarily accept both
+   keys only for the minimum time needed to drain in-flight deliveries.
+
+See `SECURITY.md` for the security-policy summary and reporting contacts, and
+`docs/PROVIDER_CREDENTIAL_ROTATION.md` for per-provider rotation procedures.
