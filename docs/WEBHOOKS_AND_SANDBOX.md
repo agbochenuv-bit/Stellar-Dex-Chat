@@ -36,3 +36,41 @@ effects cannot be repeated.
 `assertNotSandboxCredential` refuses sandbox credentials on production
 paths. Records are synthetic, workspace-isolated, and resettable per
 workspace with no cross-environment side effects.
+
+## Payout saga recovery and reconciliation (#529)
+
+### Saga steps, compensation, and recovery rules
+A payout is a durable saga with ordered steps. Each step records its
+provider reference and attempt history (never credentials) so recovery
+is driven by provider truth and persisted state, not optimistic UI.
+
+| Step | Provider reference | Compensation / recovery rule |
+| --- | --- | --- |
+| `quote` | quote ID | Expire/re-quote; safe to automate while unexpired. |
+| `recipient` | recipient ID | Reuse existing recipient; create is idempotent per payout. |
+| `transfer` | transfer ID | Never auto-recreate; reconcile against provider state. |
+| `callback` | event ID | Deduplicate on event ID; receipt alone never marks success. |
+| `notification` | delivery ID | Re-enqueue only; no payout side effects. |
+
+### Uncertainty states and reconciler ownership
+States are `pending`, `uncertain`, `recovered`, `failed`, and `terminal`.
+A transfer whose provider outcome is unknown (timeout, ambiguous error,
+out-of-order or missing callback) stays `uncertain` and is owned by the
+reconciler, which polls provider state until it resolves to `recovered`
+(success confirmed by provider) or `failed`/`terminal`. The UI renders
+these states distinctly and never infers success from event receipt.
+
+### Callbacks, retries, and escalations
+Provider callbacks are advisory: they trigger reconciliation but cannot
+transition an operation to success on receipt alone. Duplicate callbacks
+and replayed webhooks are harmless (idempotent on event ID). Automatic
+retries are bounded with backoff; once the bound is exhausted the saga
+escalates to operator action.
+
+### Operator controls
+Safe to automate: quote refresh, recipient reuse, notification re-enqueue,
+and reconciler polling. Require operator action: transfer replay,
+manual resolution of `uncertain` transfers, and any state override.
+Operator replay actions are authenticated (owner/admin only), audited
+(actor + reason recorded), and idempotent — replaying cannot repeat
+payout side effects.

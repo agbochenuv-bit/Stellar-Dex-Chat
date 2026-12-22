@@ -24,6 +24,57 @@ pnpm test:fixtures:privacy
 pnpm test:unit
 ```
 
+## Stellar transport failover fixtures
+
+Stellar RPC and Horizon access goes through a transport abstraction that selects endpoints by
+health, applies a bounded retry policy, classifies outcomes, and circuit-breaks unhealthy
+endpoints. Fixtures for these paths must exercise failover, classification, and idempotent
+submission without touching real networks or credentials.
+
+### Endpoint configuration
+
+- Fixtures configure an explicit **primary** and **fallback** endpoint per network, each paired
+  with the network passphrase it serves.
+- Failover is explicit: a fallback endpoint is only used for the same network passphrase and
+  account identity. Fixtures assert that a mismatched or missing network passphrase is rejected
+  during configuration validation rather than silently switching networks or accounts.
+- Endpoints are synthetic local-network URLs (e.g. `http://localhost:8000`); never real provider
+  URLs or API keys.
+
+### Outcome classification
+
+Fixtures inject faults and assert each outcome is classified separately:
+
+- **timeout** — request exceeded the configured deadline.
+- **retryable transport** — connection reset, 5xx, or malformed/partial response.
+- **not-found** — resource genuinely absent (must not be retried as a transport error).
+- **finality** — submission accepted but not yet final; read fallback must not weaken the
+  expected finality requirement.
+
+### Health scoring and cooldown
+
+- Each endpoint carries a health score that degrades on failures and recovers on success.
+- A failing endpoint enters a cooldown window; fixtures assert it is skipped while cooling down
+  and automatically re-eligible once the cooldown elapses.
+- Circuit-open behavior fails clearly (a typed error, not a silent hang) and recovers automatically.
+
+### Idempotent submission
+
+- Submission retries must never duplicate a submit operation: fixtures replay a submission
+  against a fault-injected endpoint and assert a single on-chain operation with a consistent
+  operation identity returned across retries.
+- Correlation IDs are preserved across retries and failover, and diagnostics remain
+  privacy-safe (no secrets, keys, or raw account data).
+
+### Running the transport fixtures
+
+```bash
+pnpm test:unit -- transport
+```
+
+Transport fixtures are deterministic and synthetic: they use only public test addresses,
+network passphrases, and local-network endpoints, never real user data or credentials.
+
 ## Contract fixtures
 
 Contract JSON fixtures under `Dechat/stellar-contracts/fixtures/` must remain synthetic/public-only. The frontend privacy guard scans committed fixture directories, and contract tests should avoid embedding secrets or production identifiers.
@@ -189,27 +240,10 @@ destination corridor, and the quote/beneficiary state is tied to the chosen meth
 
 - Fixtures define at least two corridors with different enabled payout-method sets (e.g. one
   corridor supporting `bank_transfer` + `cash_pickup`, another supporting only `bank_transfer`).
-- The selector must never offer a method that is disabled for the selected corridor, and must
-  surface an explicit empty/unsupported state when no method is enabled.
-- Switching corridors resets the selected method to a valid option for the new corridor (or to
-  the unsupported state) rather than carrying over an ineligible selection.
-
-### Beneficiary nicknames
-
-Beneficiary nicknames are user-managed, private labels attached to a verified beneficiary. They
-are strictly local metadata and never mutate provider-held identity data.
-
-- **Distinct from verified fields** — a nickname is stored and rendered separately from
-  provider-verified fields (legal name, bank/account identifiers). Fixtures assert the nickname is
-  visually and structurally distinguished from verified data and is never sent to the provider.
-- **Bounded length** — nicknames are trimmed and length-bounded (max 40 characters); fixtures
-  cover empty/whitespace-only input, the exact boundary, and over-length rejection.
-- **Privacy controls** — nicknames are stored with the existing account-scoped privacy controls
-  (keyed by wallet address + network passphrase, matching the cache partitioning scheme) and are
-  redacted from chat search/export output like other payout-sensitive metadata.
-- **Edits, deletion, and scope changes** — fixtures cover editing a nickname, deleting it (which
-  restores display of the provider-verified label), and wallet/account scope changes (a nickname
-  set under one account must not appear under another account or network).
+- The selector must only offer methods enabled for the selected corridor and must not leak
+  methods from another corridor.
+- Switching corridors resets the selected method and any corridor-specific quote/beneficiary
+  state so stale selections cannot be submitted.
 
 ### Running the payout-method fixtures
 
@@ -217,5 +251,5 @@ are strictly local metadata and never mutate provider-held identity data.
 pnpm test:unit -- payout-method
 ```
 
-Payout-method and nickname fixtures are deterministic and synthetic: they use only public test
-addresses and network passphrases, never real user data or credentials.
+Payout-method fixtures are deterministic and synthetic: they use only public test addresses and
+network passphrases, never real user data or credentials.

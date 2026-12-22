@@ -97,3 +97,47 @@ cryptographically chained; it cannot be edited or deleted.
   rely on this field.
 - Replays use the original idempotency key; never invent a new key for a
   replay, and never edit the key on a dead-letter job.
+
+## 8. Payout saga recovery and reconciliation
+
+A payout is a saga across five stages: **quote → recipient → transfer →
+callback → notification**. Each stage persists its provider reference and
+attempt history (never credentials) so recovery is driven by durable state and
+provider truth, not optimistic UI state.
+
+### 8.1 Saga steps, compensation, and recovery rules
+
+| Step | Compensation / recovery rule |
+| --- | --- |
+| Quote | Expire and re-quote; no provider side effect. |
+| Recipient | Reuse an existing provider recipient reference; create only if absent. |
+| Transfer | Reuse the original idempotency key; reconcile against provider state before any retry. |
+| Callback | Never transitions to success on event receipt alone; verify against provider state. |
+| Notification | Best-effort and idempotent; safe to re-send, never blocks settlement. |
+
+### 8.2 Uncertainty states and reconciliation
+
+- A provider call with an unknown outcome (timeout, 5xx, ambiguous response)
+  moves the transfer to **`uncertain`** and enters reconciliation. It is never
+  optimistically marked `succeeded`.
+- The reconciler owns terminal and uncertain transfers: it queries provider
+  state and advances the saga to `recovered`, `failed`, or `terminal`.
+- Provider callbacks and replayed/out-of-order webhooks are deduplicated and
+  treated as hints only; they cannot mark success without provider
+  confirmation. Duplicate callbacks are harmless.
+- Automatic retries are bounded by `maxAttempts`; on exhaustion the job moves
+  to `dead_letter` and escalates to an operator (see sections 1–5).
+
+### 8.3 Operator vs. automated actions
+
+- **Safe to automate:** reconciliation polling, bounded retries, idempotent
+  notification re-sends, dedupe of replayed callbacks.
+- **Requires operator action:** replaying a `dead_letter` job, overriding an
+  `uncertain` transfer, or any action that could issue a new provider call.
+  Operator actions are authenticated, audited, and idempotent (sections 3–4).
+
+### 8.4 UI states
+
+The UI must represent **pending**, **uncertain**, **recovered**, **failed**,
+and **terminal** distinctly, driven by persisted saga state rather than
+optimistic client state.
