@@ -518,6 +518,11 @@ Repo Avatar
 - **integrations:** Dechat/dex_with_fiat_frontend/src/app/api/integrations/webhooks/route.ts
 - **integrations:** Dechat/dex_with_fiat_frontend/src/app/api/integrations/webhooks/deliveries/route.ts
 - **payout:** Sandbox scenarios, resettable dataset, contract explorer, integration example
+- **sdex:** Add reviewed offer creation
+- **sdex:** List account open offers
+- **sdex:** Add safe offer cancellation
+- **portfolio:** Summarize Stellar asset balances
+- Add quote-reviewed Stellar swap trading flow
 
 ### Fixed
 
@@ -1061,6 +1066,10 @@ Repo Avatar
 - #397 Break down payout fees by source
 - #398 Add a payout-method selector for eligible corridors
 - #399 Support user-managed beneficiary nicknames
+- #528 Implement resilient Stellar RPC and Horizon transport failover
+- #529 Add distributed payout saga recovery and reconciliation
+- #530 Establish account and wallet session isolation guarantees
+- #531 Create a unified secrets, credential, and key rotation framewo
 
 ### Changed
 
@@ -1445,6 +1454,7 @@ Repo Avatar
 - **contracts:** Cover oracle and token issue edge cases
 - **changelog:** Update changelog [skip ci]
 - Bring in shared test infrastructure stubs from #448
+- **changelog:** Update changelog [skip ci]
 - **changelog:** Update changelog [skip ci]
 - **changelog:** Update changelog [skip ci]
 
