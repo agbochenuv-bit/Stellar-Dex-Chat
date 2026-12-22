@@ -350,6 +350,13 @@ export default function LandingPage() {
               </button>
 
               <a
+                href="/swap"
+                className="text-[var(--color-primary)] hover:underline font-medium"
+              >
+                Trade Stellar assets
+              </a>
+
+              <a
                 href="https://stellar.expert/explorer/testnet"
                 target="_blank"
                 rel="noopener noreferrer"
@@ -817,16 +824,10 @@ export default function LandingPage() {
                   Convert XLM
                 </a>
                 <a
-                  href="/offers"
+                  href="/swap"
                   className="block text-gray-400 hover:text-white transition-colors"
                 >
-                  Create SDEX offer
-                </a>
-                <a
-                  href="/portfolio"
-                  className="block text-gray-400 hover:text-white transition-colors"
-                >
-                  View portfolio
+                  Swap Stellar assets
                 </a>
                 <a
                   href="#"
